@@ -202,6 +202,8 @@ jobs:
             ${{ secrets.DOCKER_HUB_LOGIN }}/{{SERVICE_NAME}}:${{ steps.version.outputs.TAG }}
             ${{ secrets.DOCKER_HUB_LOGIN }}/{{SERVICE_NAME}}:latest
           pull: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   deploy:
     needs: [ docker-publish ]
@@ -271,8 +273,29 @@ jobs:
               -v /home/${SSH_USER}/logs/{{SERVICE_NAME}}:/app/logs \
               ${IMAGE_NAME}:${IMAGE_TAG}
 
-            sleep 5
-            docker ps --filter 'name={{SERVICE_NAME}}' --filter 'status=running' |
-              grep -q {{SERVICE_NAME}} ||
-              { echo 'Container failed to start'; docker logs --tail 100 {{SERVICE_NAME}}; exit 1; }
+            i=0
+            while [ \$i -lt 90 ]; do
+              i=\$((i + 1))
+
+              running=\$(docker inspect -f '{{.State.Running}}' {{SERVICE_NAME}} 2>/dev/null || echo false)
+              health=\$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' {{SERVICE_NAME}} 2>/dev/null || echo none)
+
+              if [ \$health = healthy ]; then
+                echo 'Container is healthy'
+                exit 0
+              fi
+
+              if [ \$running != true ] || [ \$health = unhealthy ]; then
+                echo 'Container failed to become healthy'
+                printf 'running=%s health=%s\n' \$running \$health
+                docker logs --tail 100 {{SERVICE_NAME}} || true
+                exit 1
+              fi
+
+              sleep 5
+            done
+
+            echo 'Timed out waiting for the container to become healthy'
+            docker logs --tail 100 {{SERVICE_NAME}} || true
+            exit 1
           "

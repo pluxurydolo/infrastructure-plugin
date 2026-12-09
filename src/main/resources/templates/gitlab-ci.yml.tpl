@@ -85,6 +85,8 @@ docker_publish:
   image: docker:28.1.1
   services:
     - docker:28.1.1-dind
+  variables:
+    DOCKER_BUILDKIT: "1"
   before_script:
     - docker login -u $DOCKER_HUB_LOGIN -p $DOCKER_HUB_PASSWORD
   script:
@@ -93,7 +95,8 @@ docker_publish:
     - TAG="${VERSION}-${CI_COMMIT_SHORT_SHA}"
     - echo "Building version ${VERSION}"
     - echo "Tag ${TAG}"
-    - docker build --pull -t ${IMAGE_NAME}:${TAG} -t ${IMAGE_NAME}:latest .
+    - docker pull ${IMAGE_NAME}:latest || true
+    - docker build --pull --build-arg BUILDKIT_INLINE_CACHE=1 --cache-from ${IMAGE_NAME}:latest -t ${IMAGE_NAME}:${TAG} -t ${IMAGE_NAME}:latest .
     - docker push ${IMAGE_NAME}:${TAG}
     - docker push ${IMAGE_NAME}:latest
   only:
@@ -159,6 +162,32 @@ deploy:
           -v ~/.env:/app/.env:ro \
           -v /home/$SSH_USER/logs/{{SERVICE_NAME}}:/app/logs \
           ${IMAGE_NAME}:${TAG}
+
+        i=0
+        while [ \$i -lt 90 ]; do
+          i=\$((i + 1))
+
+          running=\$(docker inspect -f '{{.State.Running}}' {{SERVICE_NAME}} 2>/dev/null || echo false)
+          health=\$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' {{SERVICE_NAME}} 2>/dev/null || echo none)
+
+          if [ \$health = healthy ]; then
+            echo 'Container is healthy'
+            exit 0
+          fi
+
+          if [ \$running != true ] || [ \$health = unhealthy ]; then
+            echo 'Container failed to become healthy'
+            printf 'running=%s health=%s\n' \$running \$health
+            docker logs --tail 100 {{SERVICE_NAME}} || true
+            exit 1
+          fi
+
+          sleep 5
+        done
+
+        echo 'Timed out waiting for the container to become healthy'
+        docker logs --tail 100 {{SERVICE_NAME}} || true
+        exit 1
       "
   only:
     - main
